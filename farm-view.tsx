@@ -1,42 +1,58 @@
 /**
- * farm-view.tsx — 壁纸本体：一层 Canvas + 一层面板
+ * farm-view.tsx — 星鲸谷壁纸本体：一层 Canvas + 一层极简治愈面板
  *
- * 同一份视图同时服务两个宿主：
- *  - screen.tsx（全屏模态，onExit 有值 → 能退出）
- *  - home_screen_default_ui.tsx（首页标签，onExit 为空 → 不提供退出，退出会杀掉常驻实例）
+ * 同时服务全屏入口（screen.tsx）与首页常驻标签（home_screen_default_ui.tsx）。
  */
 
-import { ZStack, TimelineCanvas, Script, useState, useEffect, useRef } from "scripting"
-import { drawFrame, flashAt, onSpotTouch, tapToWorld } from "./world"
-import { FarmHud, SPEEDS } from "./hud"
-import { moveTo, onFootstep, player, type SpotId } from "./player"
-import type { WeatherKind } from "./theme"
-import { readWeather, type WeatherSnapshot } from "./weather"
-import { SEASONS, seasonOf, type Season } from "./season"
+import { TimelineCanvas, Script, ZStack, useEffect, useRef, useState } from "scripting"
 import type { SfxName } from "./amb"
 import {
   audioStart,
   audioStop,
   audioUpdate,
   cycleMusic,
-  getAudioLevel,
-  getMusicLevel,
   playSfx,
+  playTerrainStep,
   playThunder,
   setAudioLevel,
+  setMusicLevel,
   type AudioLevel,
 } from "./audio"
+import { FarmHud, SPEEDS } from "./hud"
+import { loadPrefs, savePref, triggerHaptic } from "./prefs"
+import {
+  currentLiveNote,
+  onFootstep,
+  onPet,
+  onSpotTouch,
+  type SpotId,
+} from "./residents"
+import { SEASONS, seasonOf, type Season } from "./season"
+import type { WeatherKind } from "./theme"
+import { readWeather, type WeatherSnapshot } from "./weather"
+import {
+  drawFrame,
+  flashAt,
+  handleCanvasTap,
+  notifyWorldThunder,
+  onFirework,
+} from "./world"
 
 const WEATHER_CYCLE: WeatherKind[] = ["clear", "cloudy", "rain", "storm", "snow", "fog"]
 
-/** 碰到什么就响什么：池塘溅水、树和草沙沙、鸡叫、门和稻草人闷响 */
 const SPOT_SFX: Record<SpotId, SfxName | null> = {
   pond: "splash",
+  dock: "waterPlop",
+  well: "waterPlop",
+  campfire: "rustle",
   tree: "rustle",
+  bench: null,
   field: "rustle",
   prop: "rustle",
+  cat: "purr",
   chicken: "cluck",
   house: "knock",
+  mailbox: "knock",
   scarecrow: "knock",
 }
 
@@ -47,7 +63,10 @@ function hourOf(ms: number): number {
 
 export function FarmView(props: { onExit?: () => void }) {
   const { onExit } = props
+  const initPrefs = useRef(loadPrefs())
+
   const [hud, setHud] = useState(true)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [paused, setPaused] = useState(false)
   const [active, setActive] = useState(true)
   const [speedIdx, setSpeedIdx] = useState(0)
@@ -55,66 +74,77 @@ export function FarmView(props: { onExit?: () => void }) {
   const [seasonPick, setSeasonPick] = useState<Season | null>(null)
   const [snap, setSnap] = useState<WeatherSnapshot | null>(null)
   const [tick, setTick] = useState(0)
-  const [vol, setVol] = useState<AudioLevel>(getAudioLevel())
-  const [music, setMusic] = useState<AudioLevel>(getMusicLevel())
+  const [vol, setVol] = useState<AudioLevel>(initPrefs.current.audioLevel)
+  const [music, setMusic] = useState<AudioLevel>(initPrefs.current.musicLevel)
+  const [autoRoam, setAutoRoam] = useState<boolean>(initPrefs.current.autoRoam)
+  const [haptics, setHaptics] = useState<boolean>(initPrefs.current.haptics)
 
-  // 虚拟时钟：壁纸自己走的时间，可以被加速
   const clockRef = useRef({ ms: Date.now(), last: 0 })
   const speedRef = useRef(1)
   const kindRef = useRef<WeatherKind>("clear")
   const seasonRef = useRef<Season>("summer")
+  const autoRoamRef = useRef(initPrefs.current.autoRoam)
   const touchRef = useRef(Date.now())
   const activeRef = useRef(true)
   const pausedRef = useRef(false)
+  const drawerRef = useRef(false)
   const hourRef = useRef(hourOf(Date.now()))
-  const prevKindRef = useRef<WeatherKind>("clear")
-  /** 雷雨期已经打过雷的那个闪电槽位（-1 = 非雷雨） */
   const flashNRef = useRef(-1)
 
-  // 真实天气：一次就够，拿不到就当晴天，绝不让壁纸白屏
+  // 读取真实天气，并每 15 分钟温和自动刷新一次
   useEffect(() => {
     let alive = true
-    readWeather({ timeoutMs: 5000 }).then(s => {
-      if (alive) setSnap(s)
-    })
+    const fetchOnce = () => {
+      readWeather({ timeoutMs: 5000 }).then(s => {
+        if (alive) setSnap(s)
+      })
+    }
+    fetchOnce()
+    const timer = setInterval(fetchOnce, 15 * 60 * 1000)
     return () => {
       alive = false
+      clearInterval(timer)
     }
   }, [])
 
-  // 环境音：引擎一次起好，之后只推「时间 / 天气 / 季节」，走路由 audio.ts 自己算
+  // 音频引擎与全部音效回调（启动时恢复已保存的音量偏好）
   useEffect(() => {
+    setAudioLevel(initPrefs.current.audioLevel)
+    setMusicLevel(initPrefs.current.musicLevel)
     audioStart()
-    // 脚步声：她迈一步响一下
-    onFootstep(() => playSfx("step"))
-    // 互动音效：碰了什么响什么
+    onFootstep(terrain => playTerrainStep(terrain))
     onSpotTouch(id => {
       const name = SPOT_SFX[id]
       if (name) playSfx(name)
     })
+    onPet(() => {
+      playSfx("chime")
+      triggerHaptic("soft")
+    })
+    onFirework(() => playSfx("firework"))
     return () => {
       onFootstep(null)
       onSpotTouch(null)
+      onPet(null)
+      onFirework(null)
       audioStop()
     }
   }, [])
 
-  // 面板时钟：半秒推一次（Canvas 自己按 24fps 走，互不影响）
-  // 顺手做自动隐藏：6 秒没动就把面板收起来，像个真正的壁纸
+  // 面板时钟与自动收起（打开调校抽屉时不打扰用户）
   useEffect(() => {
     let alive = true
     const loop = () => {
       if (!alive) return
       if (activeRef.current) {
         setTick(v => v + 1)
-        // 环境音跟时间一起走：暂停/切走就淡下去，引擎不拆，回来立刻有声
         audioUpdate(hourRef.current, kindRef.current, seasonRef.current, !pausedRef.current)
-        prevKindRef.current = kindRef.current
-        // 她一开口，就把面板叫回来（不然台词看不见），说完再隐去
-        if (player.liveNote !== "") {
+        if (currentLiveNote() !== "") {
           touchRef.current = Date.now()
           setHud(true)
-        } else if (Date.now() - touchRef.current > 6000) setHud(false)
+        } else if (!drawerRef.current && Date.now() - touchRef.current > 7000) {
+          setHud(false)
+        }
       } else {
         audioUpdate(hourRef.current, kindRef.current, seasonRef.current, false)
       }
@@ -126,7 +156,7 @@ export function FarmView(props: { onExit?: () => void }) {
     }
   }, [])
 
-  // 常驻在首页标签里时，切走就把画面停下来，不给电池添麻烦
+  // 首页标签切换时自动暂停节省电量
   useEffect(() => {
     const off = Script.onHomeTabEvent(e => {
       const on = e !== "deselected"
@@ -136,28 +166,27 @@ export function FarmView(props: { onExit?: () => void }) {
     return () => off()
   }, [])
 
-  const toggleHud = () => {
+  const touch = () => {
     touchRef.current = Date.now()
-    setHud(v => !v)
+  }
+
+  const toggleHud = () => {
+    touch()
+    setHud(v => {
+      if (v) setDrawerOpen(false)
+      return !v
+    })
   }
 
   const kind: WeatherKind = manual ?? snap?.kind ?? "clear"
   kindRef.current = kind
   hourRef.current = hourOf(clockRef.current.ms)
   pausedRef.current = paused
+  drawerRef.current = drawerOpen
+  autoRoamRef.current = autoRoam
   speedRef.current = SPEEDS[speedIdx]
-  // 季节跟着（可以被加速的）虚拟时钟走：×600 时能看着一年在眼前转完
   const season: Season = seasonPick ?? seasonOf(new Date(clockRef.current.ms).getMonth())
   seasonRef.current = season
-
-  const cycleSeason = () => {
-    if (seasonPick == null) {
-      setSeasonPick(SEASONS[0])
-      return
-    }
-    const i = SEASONS.indexOf(seasonPick)
-    setSeasonPick(i + 1 >= SEASONS.length ? null : SEASONS[i + 1])
-  }
 
   const cycleWeather = () => {
     if (manual == null) {
@@ -166,6 +195,22 @@ export function FarmView(props: { onExit?: () => void }) {
     }
     const i = WEATHER_CYCLE.indexOf(manual)
     setManual(i + 1 >= WEATHER_CYCLE.length ? null : WEATHER_CYCLE[i + 1])
+  }
+
+  const selectTimePreset = (hour: number | null) => {
+    touch()
+    const now = new Date()
+    if (hour == null) {
+      clockRef.current.ms = now.getTime()
+      clockRef.current.last = Date.now()
+      return
+    }
+    const target = new Date(clockRef.current.ms)
+    const hh = Math.floor(hour)
+    const mm = Math.round((hour - hh) * 60)
+    target.setHours(hh, mm, 0, 0)
+    clockRef.current.ms = target.getTime()
+    clockRef.current.last = Date.now()
   }
 
   const fullscreen = onExit != null
@@ -185,21 +230,27 @@ export function FarmView(props: { onExit?: () => void }) {
           const dt = Math.min(3000, Math.max(0, real - clock.last))
           clock.last = real
           clock.ms += dt * speedRef.current
+
+          const h = hourOf(clock.ms)
           drawFrame(ctx, size, {
-            hour: hourOf(clock.ms),
+            hour: h,
             t: time,
             weather: kindRef.current,
             season: seasonRef.current,
+            date: new Date(clock.ms),
+            autoRoam: autoRoamRef.current,
           })
-          // 雷跟着闪电走：同一条节拍表（world.ts 的 flashAt），
-          // 看画面的时候什么节奏亮，就什么节奏响 —— 两边各算一套就会割裂
+
           if (kindRef.current === "storm" && !pausedRef.current) {
             const f = flashAt(time)
             if (f.visible && f.n !== flashNRef.current) {
               flashNRef.current = f.n
               playThunder()
+              notifyWorldThunder()
             }
-          } else flashNRef.current = -1
+          } else {
+            flashNRef.current = -1
+          }
         }}
         paused={paused || !active}
         schedule={{ minimumInterval: 1 / 24 }}
@@ -207,11 +258,19 @@ export function FarmView(props: { onExit?: () => void }) {
         ignoresSafeArea={true}
         onTapGesture={{
           perform: pt => {
-            // 点一下画面：换算回世界坐标，她就往那儿走
-            const w = tapToWorld({ x: pt.x, y: pt.y })
-            moveTo(w.x, w.y)
-            touchRef.current = Date.now()
-            // 顺便把面板叫回来 —— 收起来之后光靠角落里那颗小点找不到出口
+            const outcome = handleCanvasTap(
+              { x: pt.x, y: pt.y },
+              hourRef.current,
+              seasonRef.current,
+              kindRef.current,
+            )
+            if (outcome === "sky") {
+              playSfx("chime")
+              triggerHaptic("light")
+            } else if (outcome === "move") {
+              triggerHaptic("light")
+            }
+            touch()
             setHud(true)
           },
         }}
@@ -223,41 +282,73 @@ export function FarmView(props: { onExit?: () => void }) {
         snap={snap}
         manual={manual}
         season={season}
-        seasonAuto={seasonPick == null}
+        seasonPick={seasonPick}
         speedIdx={speedIdx}
         paused={paused}
         level={vol}
         music={music}
+        autoRoam={autoRoam}
+        haptics={haptics}
         visible={hud}
+        drawerOpen={drawerOpen}
         tick={tick}
-        note={player.liveNote}
+        note={currentLiveNote()}
         onSpeed={() => {
-          touchRef.current = Date.now()
+          touch()
           setSpeedIdx(i => (i + 1) % SPEEDS.length)
         }}
         onPause={() => {
-          touchRef.current = Date.now()
+          touch()
           setPaused(p => !p)
         }}
-        onWeather={() => {
-          touchRef.current = Date.now()
+        onWeatherCycle={() => {
+          touch()
           cycleWeather()
         }}
-        onSeason={() => {
-          touchRef.current = Date.now()
-          cycleSeason()
+        onSelectWeather={w => {
+          touch()
+          setManual(w)
+        }}
+        onSelectSeason={s => {
+          touch()
+          setSeasonPick(s)
+        }}
+        onSelectTimePreset={selectTimePreset}
+        onToggleAutoRoam={() => {
+          touch()
+          setAutoRoam(v => {
+            const next = !v
+            savePref("autoRoam", next)
+            return next
+          })
+        }}
+        onToggleHaptics={() => {
+          touch()
+          setHaptics(v => {
+            const next = !v
+            savePref("haptics", next)
+            if (next) triggerHaptic("light")
+            return next
+          })
         }}
         onVolume={() => {
-          touchRef.current = Date.now()
+          touch()
           const next = ((vol + 1) % 3) as AudioLevel
           setAudioLevel(next)
+          savePref("audioLevel", next)
           setVol(next)
         }}
         onMusic={() => {
-          touchRef.current = Date.now()
-          setMusic(cycleMusic())
+          touch()
+          const next = cycleMusic()
+          savePref("musicLevel", next)
+          setMusic(next)
         }}
-        onToggle={toggleHud}
+        onToggleDrawer={() => {
+          touch()
+          setDrawerOpen(v => !v)
+        }}
+        onToggleHud={toggleHud}
         onExit={onExit}
       />
     </ZStack>

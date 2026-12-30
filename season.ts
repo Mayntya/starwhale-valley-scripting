@@ -5,9 +5,11 @@
  * 以及告诉场景该长出什么东西（花瓣、麦穗、南瓜、雪人）。
  */
 
-import { mix, type Palette } from "./theme"
+import { mix, moonPhaseAt, type Palette } from "./theme"
 
 export type Season = "spring" | "summer" | "autumn" | "winter"
+
+export type HolidayKind = "none" | "newyear" | "christmas" | "midautumn"
 
 export const SEASONS: Season[] = ["spring", "summer", "autumn", "winter"]
 
@@ -111,4 +113,16 @@ export function applySeason(p: Palette, s: Season): Palette {
   to("waterHi", "#c2d6e0", 0.2)
   to("farRidge", "#9fb0be", 0.22)
   return out
+}
+
+/** 温柔节日彩蛋判定（不打扰平时画面，只在对应日子悄悄出现） */
+export function holidayOf(date: Date): HolidayKind {
+  const m = date.getMonth() + 1
+  const d = date.getDate()
+  if ((m === 12 && d === 31) || (m === 1 && d <= 2)) return "newyear"
+  if (m === 12 && d >= 23 && d <= 26) return "christmas"
+  if (m === 9 && d >= 14 && d <= 28) {
+    if (moonPhaseAt(date).illum > 0.88) return "midautumn"
+  }
+  return "none"
 }

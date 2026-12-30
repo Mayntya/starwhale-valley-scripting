@@ -542,15 +542,168 @@ export const GEN: Record<LayerName, () => Float32Array> = {
   hush,
 }
 
-/** 一次性音效 */
-export const SFX = ["step", "splash", "cluck", "knock", "rustle", "thunder"] as const
+/** 一次性音效：扩展材质脚步声、小猫呼噜、星星叮咚、水滴与烟花 */
+export function stepGrass(): Float32Array {
+  const out = new Float32Array(Math.round(0.14 * SR))
+  const r = rng(0x41b2)
+  let lp = 0
+  let lp2 = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const w = r() * 2 - 1
+    lp += 0.36 * (w - lp)
+    lp2 += 0.08 * (w - lp2)
+    out[i] = (lp - lp2) * Math.exp(-t * 42) * 1.4 + Math.sin(TAU * 75 * t) * Math.exp(-t * 48) * 0.28
+  }
+  return normalizePeak(out, 0.32)
+}
+
+export function stepStone(): Float32Array {
+  const out = new Float32Array(Math.round(0.09 * SR))
+  const r = rng(0x62c4)
+  let lp = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const w = r() * 2 - 1
+    lp += 0.55 * (w - lp)
+    out[i] = Math.sin(TAU * 340 * t) * Math.exp(-t * 85) * 0.55 + lp * Math.exp(-t * 140) * 0.8
+  }
+  return normalizePeak(out, 0.34)
+}
+
+export function stepSnow(): Float32Array {
+  const out = new Float32Array(Math.round(0.18 * SR))
+  const r = rng(0x73d6)
+  let lp = 0
+  let hp = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const w = r() * 2 - 1
+    lp += 0.48 * (w - lp)
+    hp += 0.14 * (lp - hp)
+    const crunch = (lp - hp) * (0.7 + 0.3 * Math.sin(TAU * 28 * t))
+    const env = Math.min(1, t / 0.025) * Math.exp(-t * 22)
+    out[i] = crunch * env * 1.9
+  }
+  return normalizePeak(out, 0.34)
+}
+
+export function stepWood(): Float32Array {
+  const out = new Float32Array(Math.round(0.12 * SR))
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    out[i] =
+      Math.sin(TAU * 155 * t) * Math.exp(-t * 38) * 0.72 +
+      Math.sin(TAU * 295 * t) * Math.exp(-t * 58) * 0.32
+  }
+  return normalizePeak(out, 0.4)
+}
+
+/** 小猫满足的软糯轻呼噜 / 小喵 */
+export function purr(): Float32Array {
+  const out = new Float32Array(Math.round(0.62 * SR))
+  let ph = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const f = 26 + 3 * Math.sin(TAU * 2.2 * t)
+    ph += (TAU * f) / SR
+    const rumble = (Math.sin(ph) + 0.45 * Math.sin(ph * 2)) * (0.6 + 0.4 * Math.sin(TAU * 1.6 * t))
+    const env = Math.min(1, t / 0.08) * Math.exp(-t * 2.4)
+    let meow = 0
+    if (t > 0.06 && t < 0.34) {
+      const u = (t - 0.06) / 0.28
+      const mf = 520 + 210 * Math.sin(Math.PI * u)
+      const me = Math.sin(Math.PI * u) * 0.48
+      meow = (Math.sin(TAU * mf * (t - 0.06)) + 0.25 * Math.sin(TAU * mf * 2 * (t - 0.06))) * me
+    }
+    out[i] = rumble * env * 0.52 + meow
+  }
+  return normalizePeak(out, 0.36)
+}
+
+/** 摸头 / 许愿流星时的温柔星光叮咚三音和弦 */
+export function chime(): Float32Array {
+  const out = new Float32Array(Math.round(0.95 * SR))
+  const notes: [number, number, number][] = [
+    [0.0, 1046.5, 0.45], // C6
+    [0.085, 1318.5, 0.42], // E6
+    [0.175, 1568.0, 0.5], // G6
+  ]
+  for (const [at, f, amp] of notes) {
+    const s = Math.floor(at * SR)
+    const len = Math.min(out.length - s, Math.round(0.75 * SR))
+    for (let j = 0; j < len; j++) {
+      const t = j / SR
+      const e = Math.min(1, t / 0.004) * Math.exp(-t * 4.8) * amp
+      out[s + j] += (Math.sin(TAU * f * t) + 0.24 * Math.sin(TAU * f * 2.756 * t) * Math.exp(-t * 9)) * e
+    }
+  }
+  return normalizePeak(out, 0.34)
+}
+
+/** 清脆小水滴声 */
+export function waterPlop(): Float32Array {
+  const out = new Float32Array(Math.round(0.24 * SR))
+  let ph = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const u = t / 0.24
+    const f = 520 + 680 * u * u
+    ph += (TAU * f) / SR
+    out[i] = Math.sin(ph) * Math.min(1, t / 0.004) * Math.exp(-t * 18)
+  }
+  return normalizePeak(out, 0.34)
+}
+
+/** 跨年远空柔和像素烟花绽放声 */
+export function firework(): Float32Array {
+  const out = new Float32Array(Math.round(0.9 * SR))
+  const r = rng(0x9a4f)
+  let lp = 0
+  let lp2 = 0
+  for (let i = 0; i < out.length; i++) {
+    const t = i / SR
+    const w = r() * 2 - 1
+    lp += 0.26 * (w - lp)
+    lp2 += 0.06 * (w - lp2)
+    const pop = Math.sin(TAU * 125 * t) * Math.exp(-t * 18) * 0.48
+    const sparkle = (lp - lp2) * Math.exp(-t * 4.6) * 0.9
+    out[i] = (pop + sparkle) * Math.min(1, t / 0.008)
+  }
+  return normalizePeak(out, 0.3)
+}
+
+export const SFX = [
+  "step",
+  "stepGrass",
+  "stepStone",
+  "stepSnow",
+  "stepWood",
+  "splash",
+  "waterPlop",
+  "cluck",
+  "purr",
+  "knock",
+  "rustle",
+  "chime",
+  "thunder",
+  "firework",
+] as const
 export type SfxName = (typeof SFX)[number]
 
 export const SFX_GEN: Record<SfxName, () => Float32Array> = {
   step,
+  stepGrass,
+  stepStone,
+  stepSnow,
+  stepWood,
   splash,
+  waterPlop,
   cluck,
+  purr,
   knock,
   rustle,
+  chime,
   thunder,
+  firework,
 }

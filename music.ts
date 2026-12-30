@@ -225,3 +225,94 @@ export function musicLoop(): Float32Array {
   renderMusicBars(out, 0, MUSIC_BARS)
   return finishMusic(out)
 }
+
+/* ------------------------------------------------------------------ */
+/* 静夜八音盒摇篮曲（Night Lullaby）                                    */
+/* 同为 38.4 秒 / 16 小节无缝循环，与白昼曲在暮色与破晓间交叉淡化         */
+/* ------------------------------------------------------------------ */
+
+const MUSIC_BOX: Harmonic[] = [
+  { ratio: 1, gain: 1, decay: 1 },
+  { ratio: 2, gain: 0.22, decay: 1.9 },
+  { ratio: 3.01, gain: 0.08, decay: 3.0 },
+]
+
+const Cmaj7: Chord = { root: 48, tones: [60, 64, 67, 71] }
+const Am7: Chord = { root: 45, tones: [57, 60, 64, 67] }
+const Fmaj7: Chord = { root: 41, tones: [57, 60, 64, 69] }
+const G6: Chord = { root: 43, tones: [55, 59, 62, 64] }
+
+const NIGHT_PROG: Chord[] = [
+  Cmaj7, Am7, Fmaj7, G6,
+  Cmaj7, Am7, Fmaj7, Cmaj7,
+  Fmaj7, Cmaj7, Am7, G6,
+  Fmaj7, G6, Cmaj7, Cmaj7,
+]
+
+const NIGHT_MELODY: [number, number, number, number][] = [
+  [0, 0, 76, 1.5], [0, 1.5, 79, 1], [0, 2.5, 83, 1.5],
+  [1, 0, 81, 2], [1, 2, 76, 1], [1, 3, 72, 1],
+  [2, 0, 77, 1.5], [2, 1.5, 76, 1], [2, 2.5, 72, 1.5],
+  [3, 0, 74, 2], [3, 2, 71, 2],
+  [4, 0, 76, 1.5], [4, 1.5, 79, 1], [4, 2.5, 84, 1.5],
+  [5, 0, 83, 2], [5, 2, 81, 1], [5, 3, 76, 1],
+  [6, 0, 77, 2], [6, 2, 76, 1], [6, 3, 74, 1],
+  [7, 0, 72, 4],
+  [8, 0, 81, 1.5], [8, 1.5, 84, 1], [8, 2.5, 81, 1.5],
+  [9, 0, 79, 2], [9, 2, 76, 2],
+  [10, 0, 76, 1.5], [10, 1.5, 79, 1], [10, 2.5, 81, 1.5],
+  [11, 0, 79, 2], [11, 2, 74, 2],
+  [12, 0, 77, 1.5], [12, 1.5, 81, 1], [12, 2.5, 79, 1.5],
+  [13, 0, 76, 2], [13, 2, 74, 2],
+  [14, 0, 72, 2], [14, 2, 76, 2],
+  [15, 0, 72, 4],
+]
+
+export function renderNightMusicBars(out: Float32Array, fromBar: number, toBar: number): void {
+  for (const [bar, beat, midi, beats] of NIGHT_MELODY) {
+    if (bar < fromBar || bar >= toBar) continue
+    voice(out, bar * BEATS_PER_BAR + beat, beats, midi, 0.36, MUSIC_BOX, 0.95, 0.015)
+  }
+
+  for (let bar = fromBar; bar < toBar; bar++) {
+    const ch = NIGHT_PROG[bar]
+    const base = bar * BEATS_PER_BAR
+    // 稀疏的四分分解和弦，轻柔像月光落在水面上
+    for (let i = 0; i < 4; i++) {
+      voice(out, base + i, 1.2, ch.tones[i], 0.09, PLUCK, 0.72, 0.02)
+    }
+    voice(out, base, 4, ch.root, 0.16, BASS, 1.25, 0.04)
+    pad(out, base, 4, [ch.tones[0] - 12, ch.tones[1] - 12, ch.tones[2] - 12], 0.065)
+  }
+
+  const bells: [number, number, number, number][] = [
+    [7, 2, 88, 0.14],
+    [15, 2, 84, 0.15],
+  ]
+  for (const [bar, beat, midi, amp] of bells) {
+    if (bar < fromBar || bar >= toBar) continue
+    voice(out, bar * BEATS_PER_BAR + beat, 1.5, midi, amp, BELL, 1.5, 0.01)
+  }
+}
+
+export function finishNightMusic(out: Float32Array): Float32Array {
+  let sum = 0
+  let peak = 0
+  for (let i = 0; i < out.length; i++) {
+    const v = out[i]
+    sum += v * v
+    const a = v < 0 ? -v : v
+    if (a > peak) peak = a
+  }
+  const rms = Math.sqrt(sum / out.length)
+  let gain = rms > 1e-6 ? 0.058 / rms : 1
+  if (peak * gain > 0.52) gain = 0.52 / peak
+  for (let i = 0; i < out.length; i++) out[i] *= gain
+  return out
+}
+
+export function nightMusicLoop(): Float32Array {
+  const out = new Float32Array(MUSIC_LEN)
+  renderNightMusicBars(out, 0, MUSIC_BARS)
+  return finishNightMusic(out)
+}

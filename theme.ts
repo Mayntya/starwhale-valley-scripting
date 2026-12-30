@@ -424,3 +424,53 @@ export const WEATHER_EN: Record<WeatherKind, string> = {
   snow: "SNOW",
   fog: "FOG",
 }
+
+/* ------------------------------------------------------------------ */
+/* 真实月相 & 昼夜音乐过渡                                              */
+/* ------------------------------------------------------------------ */
+
+export type MoonPhaseInfo = {
+  /** 0 = 新月, 0.25 = 上弦月, 0.5 = 满月, 0.75 = 下弦月 */
+  phase: number
+  labelZh: string
+  /** 0..1 亮面比例 */
+  illum: number
+}
+
+const KNOWN_NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14, 0)
+const SYNODIC_MONTH_MS = 29.53058867 * 24 * 60 * 60 * 1000
+
+export function moonPhaseAt(date: Date): MoonPhaseInfo {
+  const elapsed = date.getTime() - KNOWN_NEW_MOON_MS
+  const raw = (elapsed / SYNODIC_MONTH_MS) % 1
+  const phase = raw < 0 ? raw + 1 : raw
+  const illum = 0.5 * (1 - Math.cos(phase * Math.PI * 2))
+
+  let labelZh = "满月"
+  if (phase < 0.0625 || phase >= 0.9375) labelZh = "新月"
+  else if (phase < 0.1875) labelZh = "蛾眉月"
+  else if (phase < 0.3125) labelZh = "上弦月"
+  else if (phase < 0.4375) labelZh = "盈凸月"
+  else if (phase < 0.5625) labelZh = "满月"
+  else if (phase < 0.6875) labelZh = "亏凸月"
+  else if (phase < 0.8125) labelZh = "下弦月"
+  else labelZh = "残月"
+
+  return { phase, labelZh, illum }
+}
+
+/**
+ * 昼夜 BGM 交叉权重：0 = 纯白昼马林巴曲，1 = 纯静夜八音盒。
+ * 19:30–20:30 从 0 平滑过渡到 1，05:00–06:00 从 1 平滑过渡到 0。
+ */
+export function nightMusicBlend(hour: number): number {
+  const h = ((hour % 24) + 24) % 24
+  const smooth = (x: number) => {
+    const c = Math.max(0, Math.min(1, x))
+    return c * c * (3 - 2 * c)
+  }
+  if (h >= 20.5 || h < 5.0) return 1
+  if (h >= 19.5) return smooth((h - 19.5) / 1.0)
+  if (h < 6.0) return 1 - smooth((h - 5.0) / 1.0)
+  return 0
+}
